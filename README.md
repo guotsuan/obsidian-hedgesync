@@ -4,6 +4,12 @@ Sync Obsidian notes with HedgeDoc documents using frontmatter links and [`hedges
 
 ## Changelog
 
+### 0.1.9
+
+- Push note title and tags to HedgeDoc as YAML frontmatter. The title defaults to the Obsidian filename and can be overridden with a `title` frontmatter property. Tags are read from the `tags` frontmatter property.
+- Strip HedgeDoc frontmatter when pulling so title and tag metadata added during push do not appear in the Obsidian note body.
+- Fix overwrite confirmation during push to compare only body content, ignoring HedgeDoc frontmatter added by the plugin.
+
 ### 0.1.8
 
 - Fixed WebSocket connections on servers that negotiate HTTP/2 via ALPN. The plugin now uses the Node.js `ws` transport, which always performs the WebSocket upgrade over HTTP/1.1.

@@ -40,6 +40,69 @@ export function splitMarkdownContent(markdown: string): MarkdownParts {
 	};
 }
 
+export interface HedgeDocMetadata {
+	title: string | null;
+	tags: string[] | null;
+}
+
+export function extractHedgeDocMetadata(markdown: string, fallbackTitle?: string): HedgeDocMetadata {
+	const parts = splitMarkdownContent(markdown);
+	const frontmatter = parseFrontmatterSafe(parts.frontmatterBlock);
+
+	const titleValue = frontmatter?.["title"];
+	const title = (typeof titleValue === "string" && titleValue.trim().length > 0)
+		? titleValue.trim()
+		: (fallbackTitle ?? null);
+
+	const tags = extractTags(frontmatter?.["tags"]);
+
+	return {title, tags};
+}
+
+export function buildHedgeDocBody(body: string, metadata: HedgeDocMetadata): string {
+	if (!metadata.title && (!metadata.tags || metadata.tags.length === 0)) {
+		return body;
+	}
+
+	const lines = ["---"];
+	if (metadata.title) {
+		lines.push(`title: ${metadata.title}`);
+	}
+	if (metadata.tags && metadata.tags.length > 0) {
+		lines.push(`tags: ${metadata.tags.join(", ")}`);
+	}
+	lines.push("---", "");
+
+	return lines.join("\n") + (body.startsWith("\n") ? body : "\n" + body);
+}
+
+function parseFrontmatterSafe(frontmatterBlock: string | null): Record<string, unknown> | null {
+	if (frontmatterBlock === null) {
+		return null;
+	}
+	try {
+		const yaml = frontmatterBlock
+			.replace(/^---\r?\n/, "")
+			.replace(/\r?\n---\r?\n?$/, "");
+		const parsed = parseYaml(yaml);
+		return isObject(parsed) ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+
+function extractTags(value: unknown): string[] | null {
+	if (Array.isArray(value)) {
+		const tags = value.filter((t): t is string => typeof t === "string" && t.trim().length > 0).map((t) => t.trim());
+		return tags.length > 0 ? tags : null;
+	}
+	if (typeof value === "string" && value.trim().length > 0) {
+		const tags = value.split(",").map((t) => t.trim()).filter((t) => t.length > 0);
+		return tags.length > 0 ? tags : null;
+	}
+	return null;
+}
+
 export function mergeMarkdownContent(parts: MarkdownParts, body: string): string {
 	if (parts.frontmatterBlock === null) {
 		return body;

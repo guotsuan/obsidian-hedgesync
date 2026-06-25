@@ -1,7 +1,7 @@
 import {Editor, Menu, normalizePath, Notice, TAbstractFile, TFile} from "obsidian";
 import {buildNoteUrl, HedgeDocClient, parseNoteUrl} from "hedgesync/obsidian";
 import {requestConfirmation} from "./confirmation-modal";
-import {HedgeDocReferenceError, mergeMarkdownContent, resolveHedgeDocReference, splitMarkdownContent} from "./frontmatter";
+import {buildHedgeDocBody, extractHedgeDocMetadata, HedgeDocReferenceError, mergeMarkdownContent, resolveHedgeDocReference, splitMarkdownContent} from "./frontmatter";
 import {requestHedgeDocImport} from "./hedgedoc-import-modal";
 import {HedgeDocSyncService} from "./hedgedoc-sync-service";
 import type ObsidianHedgeSyncPlugin from "./main";
@@ -323,9 +323,12 @@ export class SyncManager {
 
 		try {
 			const context = await this.buildSyncContext(file);
+			const metadata = extractHedgeDocMetadata(await this.plugin.app.vault.cachedRead(file), file.basename);
+			const hedgeDocBody = buildHedgeDocBody(context.parts.body, metadata);
 
 			if (resolvedOptions.confirmOverwrite) {
-				const remoteBody = await this.syncService.pull(context.reference);
+				const remoteContent = await this.syncService.pull(context.reference);
+				const remoteBody = splitMarkdownContent(remoteContent).body;
 				if (remoteBody !== context.parts.body) {
 					const confirmed = await requestConfirmation(this.plugin.app, {
 						title: "Overwrite remote content?",
@@ -341,7 +344,7 @@ export class SyncManager {
 				}
 			}
 
-			const result = await this.syncService.push(context.reference, context.parts.body);
+			const result = await this.syncService.push(context.reference, hedgeDocBody);
 			if (resolvedOptions.showResultNotice) {
 				new Notice(result.changed
 					? `Synced "${file.basename}" to hedgedoc.`
@@ -376,21 +379,27 @@ export class SyncManager {
 				return false;
 			}
 
-			if (resolvedOptions.confirmOverwrite && liveSession.client.getDocument() !== context.parts.body) {
-				const confirmed = await requestConfirmation(this.plugin.app, {
-					title: "Overwrite remote content?",
-					message: `The remote hedgedoc note for "${file.basename}" has different content. Pushing now will overwrite the remote body with your local body.`,
-					confirmText: "Overwrite remote",
-					cancelText: "Cancel",
-				});
+			const metadata = extractHedgeDocMetadata(await this.plugin.app.vault.cachedRead(file), file.basename);
+			const hedgeDocBody = buildHedgeDocBody(context.parts.body, metadata);
 
-				if (!confirmed) {
-					new Notice(`Push cancelled for "${file.basename}".`);
-					return false;
+			if (resolvedOptions.confirmOverwrite) {
+				const remoteBody = splitMarkdownContent(liveSession.client.getDocument()).body;
+				if (remoteBody !== context.parts.body) {
+					const confirmed = await requestConfirmation(this.plugin.app, {
+						title: "Overwrite remote content?",
+						message: `The remote hedgedoc note for "${file.basename}" has different content. Pushing now will overwrite the remote body with your local body.`,
+						confirmText: "Overwrite remote",
+						cancelText: "Cancel",
+					});
+
+					if (!confirmed) {
+						new Notice(`Push cancelled for "${file.basename}".`);
+						return false;
+					}
 				}
 			}
 
-			const operationCount = liveSession.client.updateContent(context.parts.body);
+			const operationCount = liveSession.client.updateContent(hedgeDocBody);
 			if (resolvedOptions.showResultNotice) {
 				new Notice(operationCount > 0
 					? `Synced "${file.basename}" to hedgedoc.`
@@ -955,7 +964,7 @@ function resolvePullOptions(
 		showUpToDateNotice: source === "manual",
 		confirmOverwrite: source === "manual" && warnBeforeOverwrite,
 		useDownloadEndpoint: false,
-		stripRemoteFrontmatter: false,
+		stripRemoteFrontmatter: true,
 		...overrides,
 	};
 }
