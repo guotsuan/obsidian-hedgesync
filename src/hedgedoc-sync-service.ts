@@ -1,4 +1,6 @@
 import {requestUrl} from "obsidian";
+import * as https from "node:https";
+import * as http from "node:http";
 import {
 	buildNoteUrl,
 	CreatedNoteRef,
@@ -45,12 +47,20 @@ export class HedgeDocSyncService {
 
 	async download(reference: HedgeDocReference): Promise<string> {
 		const api = this.createApi(reference.serverUrl);
-		return api.downloadNote(reference.noteId);
+		return withTimeout(
+			api.downloadNote(reference.noteId),
+			this.getSettings().requestTimeoutMs,
+			`Timed out downloading note ${reference.noteId} from ${reference.serverUrl}`,
+		);
 	}
 
 	async createNote(serverUrl: string, content: string): Promise<HedgeDocReference> {
 		const api = this.createApi(serverUrl);
-		const created = await api.createNoteRef(content);
+		const created = await withTimeout(
+			api.createNoteRef(content),
+			this.getSettings().requestTimeoutMs,
+			`Timed out creating note on ${serverUrl}`,
+		);
 		return toReference(created);
 	}
 
@@ -82,6 +92,11 @@ export class HedgeDocSyncService {
 				client.connect(),
 				timeoutMs,
 				`Timed out connecting to ${reference.url}`,
+			);
+			await withTimeout(
+				waitForEvent(client, "refresh"),
+				timeoutMs,
+				`Timed out waiting for note info from ${reference.url}`,
 			);
 			return await action(client);
 		} finally {
@@ -121,6 +136,10 @@ export class HedgeDocSyncService {
 	}
 
 	private async requestWithObsidian(request: HedgeSyncHttpRequest): Promise<HedgeSyncHttpResponse> {
+		if (request.redirect === 'manual') {
+			return nodeRequest(request);
+		}
+
 		const response = await requestUrl({
 			url: request.url,
 			method: request.method,
@@ -156,6 +175,59 @@ export class HedgeDocSyncService {
 
 		throw new Error("Timed out while waiting for hedgedoc to acknowledge changes.");
 	}
+}
+
+function waitForEvent(emitter: { once: (event: string, listener: () => void) => void }, event: string): Promise<void> {
+	return new Promise<void>((resolve) => {
+		emitter.once(event, resolve);
+	});
+}
+
+function nodeRequest(request: HedgeSyncHttpRequest): Promise<HedgeSyncHttpResponse> {
+	return new Promise((resolve, reject) => {
+		const url = new URL(request.url);
+		const mod = url.protocol === "https:" ? https : http;
+		const req = mod.request(
+			{
+				hostname: url.hostname,
+				port: url.port || (url.protocol === "https:" ? 443 : 80),
+				path: url.pathname + url.search,
+				method: request.method ?? "GET",
+				headers: request.headers ?? {},
+			},
+			(res) => {
+				const headers: Record<string, string> = {};
+				for (const [key, value] of Object.entries(res.headers)) {
+					if (value !== undefined) {
+						headers[key] = Array.isArray(value) ? value.join("\n") : value;
+					}
+				}
+
+				const chunks: Buffer[] = [];
+				res.on("data", (chunk: Buffer) => chunks.push(chunk));
+				res.on("end", () => {
+					const body = Buffer.concat(chunks);
+					const text = body.toString("utf-8");
+					resolve({
+						status: res.statusCode ?? 0,
+						headers,
+						text: () => Promise.resolve(text),
+						json: <T = unknown>() => Promise.resolve(JSON.parse(text) as T),
+						arrayBuffer: () => Promise.resolve(body.buffer as ArrayBuffer),
+					});
+				});
+				res.on("error", reject);
+			},
+		);
+
+		req.on("error", reject);
+
+		if (request.body) {
+			req.write(request.body);
+		}
+
+		req.end();
+	});
 }
 
 function toReference(created: CreatedNoteRef): HedgeDocReference {

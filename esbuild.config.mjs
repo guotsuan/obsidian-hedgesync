@@ -36,6 +36,7 @@ const websocketOnlyEngineIoClientPlugin = {
 				contents: `
 					import { Socket, SocketWithoutUpgrade, SocketWithUpgrade } from "./socket.js";
 					import { WS as NodeWebSocket } from "./transports/websocket.node.js";
+					import { WS as BrowserWebSocket } from "./transports/websocket.js";
 
 					export { Socket, SocketWithoutUpgrade, SocketWithUpgrade };
 					export const protocol = Socket.protocol;
@@ -44,7 +45,7 @@ const websocketOnlyEngineIoClientPlugin = {
 					export { parse } from "./contrib/parseuri.js";
 					export { nextTick } from "./globals.node.js";
 					export { NodeWebSocket };
-					export { WS as WebSocket } from "./transports/websocket.js";
+					export { BrowserWebSocket as WebSocket };
 					class UnsupportedTransport {
 						constructor() {
 							throw new Error("This Obsidian build only includes the Engine.IO websocket transport.");
@@ -70,6 +71,40 @@ const websocketOnlyEngineIoClientPlugin = {
 				export const transports = {
 					websocket: WS,
 				};
+			`,
+		}));
+
+		build.onLoad({filter: /node_modules\/engine\.io-client\/build\/esm\/transports\/websocket\.node\.js$/}, () => ({
+			resolveDir: path.join(engineIoClientEsmDir, "transports"),
+			loader: "js",
+			contents: `
+				import * as ws from "ws";
+				import { BaseWS } from "./websocket.js";
+				export class WS extends BaseWS {
+					createSocket(uri, protocols, opts) {
+						const socket = new ws.WebSocket(uri, protocols, opts);
+						socket.on('error', (err) => {
+							console.error('[hedgesync] ws raw error:', err && err.message, err && err.code, err);
+						});
+						return socket;
+					}
+					doWrite(packet, data) {
+						const opts = {};
+						if (packet.options) opts.compress = packet.options.compress;
+						this.ws.send(data, opts);
+					}
+				}
+			`,
+		}));
+
+		build.onLoad({filter: /node_modules\/engine\.io-client\/build\/esm\/globals\.node\.js$/}, (args) => ({
+			resolveDir: engineIoClientEsmDir,
+			loader: "js",
+			contents: `
+				export const nextTick = (fn) => Promise.resolve().then(fn);
+				export const globalThisShim = globalThis;
+				export const defaultBinaryType = "arraybuffer";
+				export function createCookieJar() { return null; }
 			`,
 		}));
 	},

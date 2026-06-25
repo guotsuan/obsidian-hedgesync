@@ -29,5 +29,8 @@
   "dependencies": {
     "hedgesync": "^1.4.1",
     "obsidian": "latest"
+  },
+  "allowScripts": {
+    "esbuild@0.25.5": true
   }
 }

@@ -2,6 +2,16 @@
 
 Sync Obsidian notes with HedgeDoc documents using frontmatter links and [`hedgesync`](https://github.com/tionis/hedgesync).
 
+## Changelog
+
+### 0.1.8
+
+- Fixed WebSocket connections on servers that negotiate HTTP/2 via ALPN. The plugin now uses the Node.js `ws` transport, which always performs the WebSocket upgrade over HTTP/1.1.
+- Fixed a race condition where push and pull operations could fail with "Cannot edit this note (permission: )" because the note permission data had not yet arrived from the server before the operation started.
+- Fixed `Create hedgedoc document from active note` freezing when the server redirects after note creation. Redirect responses are now captured correctly so the note ID is extracted from the `Location` header instead of the response body.
+- Fixed corrupt frontmatter URLs caused by Obsidian's `requestUrl` auto-following redirects and returning HTML page content as the note ID.
+- Added request timeout to HTTP API calls (`createNote`, `download`) to prevent indefinite UI freezes on slow or unreachable servers.
+
 [Install from the Obsidian plugin store](https://community.obsidian.md/plugins/hedgesync)
 
 Hedgesync maps each Obsidian note to one HedgeDoc document through a configurable frontmatter property. It supports manual sync commands, optional auto-push on save, and a live sync mode for the active note.
