@@ -173,6 +173,27 @@ test("editing the front matter is not sent", async () => {
 	assert.equal(client.document, "body");
 });
 
+test("live sync formats math on the server and shows ordinary spaces in Obsidian", async () => {
+	const local = "$$\nx\n+ y\n$$\n";
+	const formatted = "$$\nx\n+\u00a0y\n$$\n";
+	const {client, editor, session} = setup({local, remote: local});
+	await session.start(() => { throw new Error("formatting alone should not prompt"); });
+	assert.equal(client.document, formatted);
+	assert.equal(editor!.text, FM + local);
+	const term = FM.length + local.indexOf("y");
+	editor!.type(term, term + 1, "z");
+	assert.equal(client.document, formatted.replace("y", "z"));
+	client.remote(client.document + "\nRemote edit");
+	assert.equal(editor!.text, FM + local.replace("y", "z") + "\nRemote edit");
+
+	client.drop();
+	editor!.type(term, term + 1, "t");
+	client.reconnect(client.document + " online");
+	assert.equal(client.document, formatted.replace("y", "t") + "\nRemote edit online");
+	assert.equal(editor!.text, FM + local.replace("y", "t") + "\nRemote edit online");
+	session.stop();
+});
+
 test("live edits keep separate YAML blocks and translate cursor positions", async () => {
 	const remoteYaml = "---\ntitle: Remote\ntype: slide\n---\n";
 	const {client, editor, session} = setup({local: "hello", remote: remoteYaml + "hello"});

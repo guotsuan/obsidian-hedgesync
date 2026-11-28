@@ -6,6 +6,7 @@
 import {Menu, normalizePath, Notice, TAbstractFile, TFile} from "obsidian";
 import {buildNoteUrl, parseNoteUrl} from "hedgesync/obsidian";
 import type {LinkedNote} from "./browse/catalog";
+import {formatHedgeDocMath, restoreHedgeDocMath} from "./hedgedoc-math";
 import {
 	buildHedgeDocDocument, HedgeDocReferenceError, importedMetadata,
 	noteMetadata, resolveHedgeDocReference, resolveReferenceValue, writeFrontmatter,
@@ -163,10 +164,10 @@ export class SyncManager {
 				const changed = await this.live.pushMetadata(file.path, context.reference, (local, document) => {
 					const remote = splitMarkdownContent(document);
 					const metadata = noteMetadata(splitMarkdownContent(local), file.basename, linkProperty);
-					return buildHedgeDocDocument(remote.body, metadata, remote);
+					return buildHedgeDocDocument(formatHedgeDocMath(remote.body), metadata, remote);
 				});
 				new Notice(changed
-					? `Pushed title and tags for "${file.basename}" to hedgedoc.`
+					? `Pushed updates for "${file.basename}" to hedgedoc.`
 					: `"${file.basename}" is already in sync with hedgedoc.`);
 				return changed;
 			}
@@ -177,7 +178,7 @@ export class SyncManager {
 			const confirm = source === "manual" && this.plugin.settings.warnBeforeOverwrite
 				? (markdown: string) => {
 					const remote = splitMarkdownContent(markdown);
-					return remote.body === localBodyWithoutRemoteFrontmatter(body, remote)
+					return formatHedgeDocMath(remote.body) === formatHedgeDocMath(localBodyWithoutRemoteFrontmatter(body, remote))
 						? true
 						: requestConfirmation(this.plugin.app, {
 							title: "Overwrite remote content?",
@@ -189,7 +190,7 @@ export class SyncManager {
 				: undefined;
 			const outcome = await this.service.push(context.reference, (document) => {
 				const remote = splitMarkdownContent(document);
-				return buildHedgeDocDocument(localBodyWithoutRemoteFrontmatter(body, remote), metadata, remote);
+				return buildHedgeDocDocument(formatHedgeDocMath(localBodyWithoutRemoteFrontmatter(body, remote)), metadata, remote);
 			}, confirm);
 			if (outcome !== "cancelled") this.lastSynced.set(file.path, snapshot);
 			if (source === "manual") {
@@ -218,13 +219,14 @@ export class SyncManager {
 				? await this.service.download(context.reference)
 				: await this.service.pull(context.reference));
 
-			if (remote.body === context.parts.body) {
+			const formattedRemote = formatHedgeDocMath(remote.body);
+			if (formattedRemote === formatHedgeDocMath(context.parts.body)) {
 				this.lastSynced.set(file.path, this.snapshot(context.parts, context.reference, file.basename));
 				if (source === "manual") new Notice(`"${file.basename}" is already up to date.`);
 				return "unchanged";
 			}
 			if (source === "manual" && this.plugin.settings.warnBeforeOverwrite
-				&& remote.body !== localBodyWithoutRemoteFrontmatter(context.parts.body, remote)) {
+				&& formattedRemote !== formatHedgeDocMath(localBodyWithoutRemoteFrontmatter(context.parts.body, remote))) {
 				const confirmed = await requestConfirmation(this.plugin.app, {
 					title: "Overwrite local content?",
 					message: `Pulling replaces the text of "${file.basename}" (except its frontmatter) with the hedgedoc note.`,
@@ -238,8 +240,10 @@ export class SyncManager {
 			}
 			await this.plugin.app.vault.process(file, (current) => {
 				const parts = splitMarkdownContent(current);
-				this.lastSynced.set(file.path, this.snapshot({...parts, body: remote.body}, context.reference, file.basename));
-				return parts.body === remote.body ? current : mergeMarkdownContent(parts, remote.body);
+				const sameBody = formatHedgeDocMath(parts.body) === formattedRemote;
+				const body = sameBody ? parts.body : restoreHedgeDocMath(remote.body);
+				this.lastSynced.set(file.path, this.snapshot({...parts, body}, context.reference, file.basename));
+				return sameBody ? current : mergeMarkdownContent(parts, body);
 			});
 			if (source === "manual") new Notice(`Pulled "${file.basename}" from hedgedoc.`);
 			return "changed";
@@ -371,7 +375,7 @@ export class SyncManager {
 		try {
 			const parts = splitMarkdownContent(await this.plugin.app.vault.read(file));
 			const metadata = noteMetadata(parts, file.basename, this.plugin.settings.frontmatterLinkProperty);
-			const document = buildHedgeDocDocument(parts.body, metadata, {frontmatterBlock: null, body: ""});
+			const document = buildHedgeDocDocument(formatHedgeDocMath(parts.body), metadata, {frontmatterBlock: null, body: ""});
 			const reference = await this.service.createNote(serverUrl, document);
 			await this.plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
 				frontmatter[this.plugin.settings.frontmatterLinkProperty] = reference.url;
@@ -407,7 +411,7 @@ export class SyncManager {
 		const target = this.availablePath(path);
 		const key = this.plugin.settings.frontmatterLinkProperty;
 		const remote = splitMarkdownContent(document);
-		const markdown = writeFrontmatter({...importedMetadata(remote), [key]: reference.url}, remote.body);
+		const markdown = writeFrontmatter({...importedMetadata(remote), [key]: reference.url}, restoreHedgeDocMath(remote.body));
 		const file = await this.plugin.app.vault.create(target, markdown);
 		this.lastSynced.set(file.path, this.snapshot(splitMarkdownContent(markdown), reference, file.basename));
 		return file;

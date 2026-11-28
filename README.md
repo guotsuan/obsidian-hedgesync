@@ -83,6 +83,8 @@ Push and create send the note body and use the Obsidian `title` property (or the
 
 Pull updates the body and keeps the local properties. Import copies the HedgeDoc title and tags into the new note's properties. The overwrite prompt compares the bodies, so metadata-only changes do not trigger it.
 
+In display math delimited by lines containing only `$$`, the plugin adjusts spaces after leading `+` and `-` signs for HedgeDoc. Obsidian uses ordinary spaces when it receives those formulas.
+
 ## Commands
 
 - `Sync active note to hedgedoc` (push)

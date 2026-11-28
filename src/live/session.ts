@@ -18,6 +18,7 @@
 
 import type {CursorPosition, HedgeDocClient, TextOperation, UserInfo} from "hedgesync/obsidian";
 import {cursorFromIndex, diffToOperation, indexFromCursor} from "hedgesync/obsidian";
+import {formatHedgeDocMath, restoreHedgeDocMath} from "../hedgedoc-math";
 import {localBodyWithoutRemoteFrontmatter, mergeMarkdownContent, splitMarkdownContent} from "../markdown";
 import type {HedgeDocReference} from "../types";
 import {changesFromOperation, type EditorChange, mergeDivergent, operationFromChanges} from "./operations";
@@ -116,9 +117,11 @@ export class LiveSession {
 		const text = await this.localText();
 		const remote = splitMarkdownContent(this.client.getDocument());
 		const local = localBodyWithoutRemoteFrontmatter(splitMarkdownContent(text).body, remote);
-		if (local !== remote.body && this.client.canEdit() && await chooseBaseline(local, remote.body) === "local") {
+		const formatted = formatHedgeDocMath(local);
+		if (formatted !== remote.body && this.client.canEdit()
+			&& (formatted === formatHedgeDocMath(remote.body) || await chooseBaseline(local, remote.body) === "local")) {
 			if (this.stopped()) return;
-			this.client.updateContent(mergeMarkdownContent(splitMarkdownContent(this.client.getDocument()), local));
+			this.client.updateContent(mergeMarkdownContent(splitMarkdownContent(this.client.getDocument()), formatted));
 		}
 		if (this.stopped()) return;
 		this.agreed = this.client.getDocument();
@@ -278,7 +281,7 @@ export class LiveSession {
 			this.noteUnsentEdit();
 			return;
 		}
-		const afterBody = splitMarkdownContent(after).body;
+		const afterBody = formatHedgeDocMath(splitMarkdownContent(after).body);
 		const document = this.client.getDocument();
 		const remote = splitMarkdownContent(document);
 		if (afterBody === remote.body) return; // e.g. the same edit echoed by a second pane
@@ -287,7 +290,7 @@ export class LiveSession {
 		const beforeParts = splitMarkdownContent(before);
 		const offset = beforeParts.frontmatterBlock?.length ?? 0;
 		let operation: TextOperation | null = null;
-		if (beforeParts.body === remote.body) {
+		if (beforeParts.body === remote.body || formatHedgeDocMath(beforeParts.body) === remote.body) {
 			operation = operationFromChanges(changes, offset, beforeParts.body.length, remoteOffset);
 			if (operation !== null && operation.apply(document) !== updated) operation = null;
 		}
@@ -306,7 +309,7 @@ export class LiveSession {
 	/** The file changed on disk (used when no editor shows it). */
 	onFileChanged(text: string): void {
 		if (this.host.editors(this.path).length > 0) return; // the editor reports its own changes
-		const body = splitMarkdownContent(text).body;
+		const body = formatHedgeDocMath(splitMarkdownContent(text).body);
 		const remote = splitMarkdownContent(this.client.getDocument());
 		if (body === remote.body) return;
 		if (!this.sending) {
@@ -348,11 +351,12 @@ export class LiveSession {
 		}
 		for (const editor of editors) {
 			const parts = splitMarkdownContent(editor.getText());
-			if (parts.body === next.body) continue;
+			const body = bodyForLocal(parts.body, next.body);
+			if (parts.body === body) continue;
 			const offset = parts.frontmatterBlock?.length ?? 0;
-			editor.applyRemote(bodyOnly && parts.body === previous.body
+			editor.applyRemote(bodyOnly && parts.body === previous.body && body === next.body
 				? changes.map((change) => ({...change, from: change.from + offset, to: change.to + offset}))
-				: changesFromOperation(diffToOperation(parts.body, next.body), offset));
+				: changesFromOperation(diffToOperation(parts.body, body), offset));
 		}
 		if (previous.frontmatterBlock !== next.frontmatterBlock) {
 			this.emitCursors();
@@ -383,8 +387,9 @@ export class LiveSession {
 		}
 		for (const editor of editors) {
 			const parts = splitMarkdownContent(editor.getText());
-			if (parts.body !== body) {
-				editor.applyRemote(changesFromOperation(diffToOperation(parts.body, body), parts.frontmatterBlock?.length ?? 0));
+			const local = bodyForLocal(parts.body, body);
+			if (parts.body !== local) {
+				editor.applyRemote(changesFromOperation(diffToOperation(parts.body, local), parts.frontmatterBlock?.length ?? 0));
 			}
 		}
 	}
@@ -393,7 +398,7 @@ export class LiveSession {
 	syncEditor(editor: EditorPort): void {
 		if (this.state !== "live" && this.state !== "read-only") return;
 		const parts = splitMarkdownContent(editor.getText());
-		const document = splitMarkdownContent(this.client.getDocument()).body;
+		const document = bodyForLocal(parts.body, splitMarkdownContent(this.client.getDocument()).body);
 		if (parts.body !== document) {
 			editor.applyRemote(changesFromOperation(diffToOperation(parts.body, document), parts.frontmatterBlock?.length ?? 0));
 		}
@@ -407,7 +412,8 @@ export class LiveSession {
 			const body = splitMarkdownContent(this.client.getDocument()).body;
 			this.host.writeFile(this.path, (current) => {
 				const parts = splitMarkdownContent(current);
-				return parts.body === body ? current : mergeMarkdownContent(parts, body);
+				const local = bodyForLocal(parts.body, body);
+				return parts.body === local ? current : mergeMarkdownContent(parts, local);
 			}).catch((error: unknown) => console.error("[hedgesync] could not write the note", error));
 		}, DISK_WRITE_DELAY_MS);
 	}
@@ -446,10 +452,12 @@ export class LiveSession {
 	private mergeAfterReconnect(local: string): void {
 		this.fileChangedOffline = false;
 		const remote = splitMarkdownContent(this.client.getDocument());
-		const result = mergeDivergent(splitMarkdownContent(this.agreed).body, local, remote.body);
+		const result = mergeDivergent(
+			formatHedgeDocMath(splitMarkdownContent(this.agreed).body), formatHedgeDocMath(local), formatHedgeDocMath(remote.body),
+		);
 		if (result.toServer !== null && this.client.canEdit()) {
 			try {
-				this.client.updateContent(mergeMarkdownContent(remote, result.merged));
+				this.client.updateContent(mergeMarkdownContent(remote, formatHedgeDocMath(result.merged)));
 			} catch (error) {
 				console.error("[hedgesync] could not send edits made while offline", error);
 			}
@@ -474,4 +482,8 @@ export class LiveSession {
 		const editor = this.host.editors(this.path)[0];
 		return editor !== undefined ? editor.getText() : this.host.readFile(this.path);
 	}
+}
+
+function bodyForLocal(local: string, remote: string): string {
+	return local === remote || formatHedgeDocMath(local) === formatHedgeDocMath(remote) ? local : restoreHedgeDocMath(remote);
 }
