@@ -90,6 +90,12 @@ export class LiveSyncManager {
 		return this.sessions.has(path);
 	}
 
+	async pushMetadata(path: string, reference: HedgeDocReference, prepare: (local: string, remote: string) => string): Promise<boolean> {
+		const session = this.sessions.get(path);
+		if (session?.reference.url !== reference.url) throw new Error("The live connection does not match this note's HedgeDoc link.");
+		return session.pushMetadata(prepare);
+	}
+
 	status(path: string): LiveStatus | null {
 		return this.sessions.get(path)?.status() ?? null;
 	}

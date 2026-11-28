@@ -79,7 +79,9 @@ hedgedoc:
 ---
 ```
 
-Only the text below the frontmatter is synchronized; the frontmatter stays in Obsidian. HedgeDoc's own settings (title, tags, `type: slide`, ...) live in a YAML block at the top of the HedgeDoc document, which appears in Obsidian as ordinary text below your frontmatter.
+Push and create send the note body and use the Obsidian `title` property (or the filename without `.md`) for the HedgeDoc title. Local `tags` can be a list or a comma-separated string. An empty `tags` property clears the remote tags. If the property is absent, existing remote tags are kept. Other HedgeDoc settings, such as `type: slide`, stay in the remote YAML.
+
+Pull updates the body and keeps the local properties. Import copies the HedgeDoc title and tags into the new note's properties. The overwrite prompt compares the bodies, so metadata-only changes do not trigger it.
 
 ## Commands
 
@@ -101,7 +103,7 @@ Assign keyboard shortcuts in **Settings → Hotkeys**.
 
 ## Live sync
 
-While live sync is on, the open editor and the HedgeDoc document stay identical: your edits are sent as you type, and remote edits are applied to the editor directly. If the note is not open in an editor, remote edits are written to the file.
+While live sync is on, the open editor and the HedgeDoc document share the same body. Your edits are sent as you type, and remote edits are applied to the editor directly. If the note is not open in an editor, remote edits are written to the file. To send the title and tags during live sync, run **Sync active note to hedgedoc**.
 
 - **Starting**: if the note and the HedgeDoc document differ, you choose which version to keep (with **Warn before overwrite** off, the HedgeDoc version wins).
 - **Connection loss**: the status bar shows **Offline**. Keep editing; when the connection returns, your edits and the remote edits are merged.
@@ -155,7 +157,7 @@ Session cookies are kept in Obsidian's secret storage, not in the plugin's `data
 ## Privacy
 
 - External service: the HedgeDoc servers you configure or link to.
-- Data sent: the text of linked notes (below the frontmatter), their note IDs or URLs, and the session cookie for that server.
+- Data sent: the note body, the title and tags on push or creation, note IDs or URLs, and the session cookie for that server.
 - Network requests happen only for sync features (commands, live sync, auto-push, login) and for checking saved accounts every few hours.
 - Local storage: settings in `.obsidian/plugins/hedgesync/data.json`; session cookies in Obsidian's secret storage.
 - Telemetry, ads, paid features, remote code: none.

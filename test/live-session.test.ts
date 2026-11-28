@@ -67,6 +67,9 @@ class FakeClient {
 		this.emit("document", this.document);
 		return 1;
 	}
+	flush() {
+		return Promise.resolve();
+	}
 	setCursor(cursor: {line: number; ch: number} | null) {
 		this.sent.push(cursor === null ? "cursor:blur" : `cursor:${cursor.line}:${cursor.ch}`);
 	}
@@ -168,6 +171,49 @@ test("editing the front matter is not sent", async () => {
 	editor!.type(4, 4, "x");
 	assert.equal(client.sent.length, 0);
 	assert.equal(client.document, "body");
+});
+
+test("live edits keep separate YAML blocks and translate cursor positions", async () => {
+	const remoteYaml = "---\ntitle: Remote\ntype: slide\n---\n";
+	const {client, editor, session} = setup({local: "hello", remote: remoteYaml + "hello"});
+	await session.start(() => { throw new Error("matching bodies should not prompt"); });
+	assert.equal(editor!.text, FM + "hello");
+	editor!.type(FM.length + 5, FM.length + 5, "!");
+	assert.equal(client.document, remoteYaml + "hello!");
+	assert.deepEqual(client.sent, [`op:[${remoteYaml.length + 5},"!"]`]);
+
+	client.remote(remoteYaml + "hello!\nRemote edit");
+	assert.equal(editor!.text, FM + "hello!\nRemote edit");
+	session.setLocalCursor(editor!.text, FM.length + 2);
+	await tick(150);
+	assert.equal(client.sent.at(-1), "cursor:4:2");
+	client.remoteCursor("other", {line: 1, ch: 3});
+	assert.deepEqual(session.remoteCursors(), []);
+	client.remoteCursor("other", {line: 5, ch: 3});
+	assert.deepEqual(session.remoteCursors().map(({cursor}) => cursor), [{line: 1, ch: 3}]);
+	session.stop();
+});
+
+test("a manual metadata push uses the live body, and reconnect keeps updated remote YAML", async () => {
+	const original = "---\ntitle: Original\n---\n";
+	const updated = "---\ntitle: Updated\n---\n";
+	const latest = "---\ntitle: Server\n---\n";
+	const {client, editor, session} = setup({local: original + "abcd", remote: original + "abcd"});
+	await session.start(() => { throw new Error("a copied remote block should not prompt"); });
+	assert.equal(editor!.text, FM + "abcd");
+	assert.equal(await session.pushMetadata((local, remote) => {
+		assert.equal(local, FM + "abcd");
+		return remote.replace(original, updated);
+	}), true);
+	assert.equal(client.document, updated + "abcd");
+	assert.equal(editor!.text, FM + "abcd");
+
+	client.drop();
+	editor!.type(FM.length + 1, FM.length + 2, "B");
+	client.reconnect(latest + "abcd!");
+	assert.equal(client.document, latest + "aBcd!");
+	assert.equal(editor!.text, FM + "aBcd!");
+	session.stop();
 });
 
 test("an editor that drifted is repaired by the next remote edit", async () => {

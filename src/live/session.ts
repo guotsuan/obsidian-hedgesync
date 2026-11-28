@@ -17,8 +17,8 @@
  */
 
 import type {CursorPosition, HedgeDocClient, TextOperation, UserInfo} from "hedgesync/obsidian";
-import {cursorFromIndex, diffToOperation} from "hedgesync/obsidian";
-import {mergeMarkdownContent, splitMarkdownContent} from "../markdown";
+import {cursorFromIndex, diffToOperation, indexFromCursor} from "hedgesync/obsidian";
+import {localBodyWithoutRemoteFrontmatter, mergeMarkdownContent, splitMarkdownContent} from "../markdown";
 import type {HedgeDocReference} from "../types";
 import {changesFromOperation, type EditorChange, mergeDivergent, operationFromChanges} from "./operations";
 
@@ -113,14 +113,16 @@ export class LiveSession {
 		await this.client.connect();
 		if (this.stopped()) return;
 
-		const local = splitMarkdownContent(await this.localText()).body;
-		const remote = this.client.getDocument();
-		if (local !== remote && this.client.canEdit() && await chooseBaseline(local, remote) === "local") {
-			this.client.updateContent(local);
+		const text = await this.localText();
+		const remote = splitMarkdownContent(this.client.getDocument());
+		const local = localBodyWithoutRemoteFrontmatter(splitMarkdownContent(text).body, remote);
+		if (local !== remote.body && this.client.canEdit() && await chooseBaseline(local, remote.body) === "local") {
+			if (this.stopped()) return;
+			this.client.updateContent(mergeMarkdownContent(splitMarkdownContent(this.client.getDocument()), local));
 		}
 		if (this.stopped()) return;
 		this.agreed = this.client.getDocument();
-		this.pushToLocal(this.agreed);
+		this.pushToLocal(splitMarkdownContent(this.agreed).body);
 		this.refreshEditState();
 		this.emitCursors();
 		if (this.pendingCursor !== null) this.sendCursor(this.pendingCursor);
@@ -173,10 +175,16 @@ export class LiveSession {
 	remoteCursors(): RemoteCursor[] {
 		if (this.state !== "live" && this.state !== "read-only") return [];
 		const selfId = this.client.socket?.id;
+		const document = this.client.getDocument();
+		const parts = splitMarkdownContent(document);
+		const offset = parts.frontmatterBlock?.length ?? 0;
 		const cursors: RemoteCursor[] = [];
 		for (const user of this.client.getOnlineUsers()) {
 			if (user.id === selfId || user.cursor === null || user.cursor === undefined) continue;
-			cursors.push({id: user.id, name: user.name ?? "Guest", color: user.color ?? null, cursor: user.cursor});
+			const index = indexFromCursor(document, user.cursor);
+			if (index < offset) continue;
+			const cursor = cursorFromIndex(parts.body, index - offset);
+			cursors.push({id: user.id, name: user.name ?? "Guest", color: user.color ?? null, cursor});
 		}
 		return cursors;
 	}
@@ -203,6 +211,11 @@ export class LiveSession {
 
 	private sendCursor(cursor: CursorPosition | null, force = false): void {
 		if (this.state !== "live" && this.state !== "read-only") return;
+		if (cursor !== null) {
+			const document = this.client.getDocument();
+			const parts = splitMarkdownContent(document);
+			cursor = cursorFromIndex(document, (parts.frontmatterBlock?.length ?? 0) + indexFromCursor(parts.body, cursor));
+		}
 		const sent = this.sentCursor;
 		if (!force && (cursor === sent || (cursor !== null && sent !== null && cursor.line === sent.line && cursor.ch === sent.ch))) return;
 		this.client.setCursor(cursor);
@@ -241,6 +254,20 @@ export class LiveSession {
 		return this.state === "live";
 	}
 
+	/** Send metadata through the active connection without replacing its current body. */
+	async pushMetadata(prepare: (local: string, remote: string) => string): Promise<boolean> {
+		const local = await this.localText();
+		if (!this.sending || !this.client.canEdit()) {
+			throw new Error("The live connection is not ready to edit this note.");
+		}
+		const remote = this.client.getDocument();
+		const document = prepare(local, remote);
+		if (remote === document) return false;
+		this.client.updateContent(document);
+		await this.client.flush();
+		return true;
+	}
+
 	// ------------------------------------------------------------------
 	// Local → remote
 	// ------------------------------------------------------------------
@@ -252,19 +279,23 @@ export class LiveSession {
 			return;
 		}
 		const afterBody = splitMarkdownContent(after).body;
-		if (afterBody === this.client.getDocument()) return; // e.g. the same edit echoed by a second pane
+		const document = this.client.getDocument();
+		const remote = splitMarkdownContent(document);
+		if (afterBody === remote.body) return; // e.g. the same edit echoed by a second pane
+		const updated = mergeMarkdownContent(remote, afterBody);
+		const remoteOffset = remote.frontmatterBlock?.length ?? 0;
 		const beforeParts = splitMarkdownContent(before);
 		const offset = beforeParts.frontmatterBlock?.length ?? 0;
 		let operation: TextOperation | null = null;
-		if (beforeParts.body === this.client.getDocument()) {
-			operation = operationFromChanges(changes, offset, beforeParts.body.length);
-			if (operation !== null && operation.apply(beforeParts.body) !== afterBody) operation = null;
+		if (beforeParts.body === remote.body) {
+			operation = operationFromChanges(changes, offset, beforeParts.body.length, remoteOffset);
+			if (operation !== null && operation.apply(document) !== updated) operation = null;
 		}
 		try {
 			if (operation !== null) {
 				this.client.applyOperation(operation);
 			} else {
-				this.client.updateContent(afterBody);
+				this.client.updateContent(updated);
 			}
 		} catch (error) {
 			console.error("[hedgesync] could not send a local edit", error);
@@ -276,14 +307,15 @@ export class LiveSession {
 	onFileChanged(text: string): void {
 		if (this.host.editors(this.path).length > 0) return; // the editor reports its own changes
 		const body = splitMarkdownContent(text).body;
-		if (body === this.client.getDocument()) return;
+		const remote = splitMarkdownContent(this.client.getDocument());
+		if (body === remote.body) return;
 		if (!this.sending) {
 			this.fileChangedOffline = true;
 			this.noteUnsentEdit();
 			return;
 		}
 		try {
-			this.client.updateContent(body);
+			this.client.updateContent(mergeMarkdownContent(remote, body));
 		} catch (error) {
 			console.error("[hedgesync] could not send a file change", error);
 		}
@@ -303,9 +335,12 @@ export class LiveSession {
 
 	private onRemoteOperation(operation: TextOperation): void {
 		if (this.state === "offline" || this.state === "connecting") return;
-		const previous = this.agreed;
-		const next = this.client.getDocument();
-		this.agreed = next;
+		const previous = splitMarkdownContent(this.agreed);
+		this.agreed = this.client.getDocument();
+		const next = splitMarkdownContent(this.agreed);
+		const remoteOffset = previous.frontmatterBlock?.length ?? 0;
+		const changes = changesFromOperation(operation, -remoteOffset);
+		const bodyOnly = previous.frontmatterBlock === next.frontmatterBlock && changes.every((change) => change.from >= 0);
 		const editors = this.host.editors(this.path);
 		if (editors.length === 0) {
 			this.scheduleDiskWrite();
@@ -313,11 +348,15 @@ export class LiveSession {
 		}
 		for (const editor of editors) {
 			const parts = splitMarkdownContent(editor.getText());
-			if (parts.body === next) continue;
+			if (parts.body === next.body) continue;
 			const offset = parts.frontmatterBlock?.length ?? 0;
-			editor.applyRemote(parts.body === previous
-				? changesFromOperation(operation, offset)
-				: changesFromOperation(diffToOperation(parts.body, next), offset));
+			editor.applyRemote(bodyOnly && parts.body === previous.body
+				? changes.map((change) => ({...change, from: change.from + offset, to: change.to + offset}))
+				: changesFromOperation(diffToOperation(parts.body, next.body), offset));
+		}
+		if (previous.frontmatterBlock !== next.frontmatterBlock) {
+			this.emitCursors();
+			this.sendCursor(this.pendingCursor);
 		}
 	}
 
@@ -325,8 +364,14 @@ export class LiveSession {
 		if (this.state !== "live" && this.state !== "read-only") return;
 		const document = this.client.getDocument();
 		if (document === this.agreed) return;
+		const previous = splitMarkdownContent(this.agreed);
+		const next = splitMarkdownContent(document);
 		this.agreed = document;
-		this.pushToLocal(document);
+		if (previous.body !== next.body) this.pushToLocal(next.body);
+		if (previous.frontmatterBlock !== next.frontmatterBlock) {
+			this.emitCursors();
+			this.sendCursor(this.pendingCursor);
+		}
 	}
 
 	/** Make every editor (or the file) show `body`. */
@@ -348,7 +393,7 @@ export class LiveSession {
 	syncEditor(editor: EditorPort): void {
 		if (this.state !== "live" && this.state !== "read-only") return;
 		const parts = splitMarkdownContent(editor.getText());
-		const document = this.client.getDocument();
+		const document = splitMarkdownContent(this.client.getDocument()).body;
 		if (parts.body !== document) {
 			editor.applyRemote(changesFromOperation(diffToOperation(parts.body, document), parts.frontmatterBlock?.length ?? 0));
 		}
@@ -359,7 +404,7 @@ export class LiveSession {
 		this.diskTimer = window.setTimeout(() => {
 			this.diskTimer = null;
 			if (this.state === "stopped" || this.host.editors(this.path).length > 0) return;
-			const body = this.client.getDocument();
+			const body = splitMarkdownContent(this.client.getDocument()).body;
 			this.host.writeFile(this.path, (current) => {
 				const parts = splitMarkdownContent(current);
 				return parts.body === body ? current : mergeMarkdownContent(parts, body);
@@ -400,11 +445,11 @@ export class LiveSession {
 
 	private mergeAfterReconnect(local: string): void {
 		this.fileChangedOffline = false;
-		const remote = this.client.getDocument();
-		const result = mergeDivergent(this.agreed, local, remote);
+		const remote = splitMarkdownContent(this.client.getDocument());
+		const result = mergeDivergent(splitMarkdownContent(this.agreed).body, local, remote.body);
 		if (result.toServer !== null && this.client.canEdit()) {
 			try {
-				this.client.applyOperation(result.toServer);
+				this.client.updateContent(mergeMarkdownContent(remote, result.merged));
 			} catch (error) {
 				console.error("[hedgesync] could not send edits made while offline", error);
 			}
@@ -415,7 +460,7 @@ export class LiveSession {
 	private finishReconnect(): void {
 		this.agreed = this.client.getDocument();
 		this.state = this.client.canEdit() ? "live" : "read-only";
-		this.pushToLocal(this.agreed);
+		this.pushToLocal(splitMarkdownContent(this.agreed).body);
 		this.emitStatus();
 		this.emitCursors();
 		// The server forgot our cursor with the old connection.

@@ -1,6 +1,6 @@
-import {parseYaml} from "obsidian";
-import {splitMarkdownContent} from "./markdown";
-import type {HedgeDocReference} from "./types";
+import {parseYaml, stringifyYaml} from "obsidian";
+import {mergeMarkdownContent, splitMarkdownContent} from "./markdown";
+import type {HedgeDocReference, MarkdownParts} from "./types";
 
 
 type HedgeDocReferenceErrorCode =
@@ -44,6 +44,57 @@ export function resolveHedgeDocReference(
 	}
 
 	return resolveReferenceValue(value, options.defaultServerUrl);
+}
+
+export function noteMetadata(parts: MarkdownParts, basename: string, linkProperty: string) {
+	const properties = parts.frontmatterBlock === null ? {} : parseFrontmatter(parts.frontmatterBlock);
+	const linkKey = linkProperty.trim();
+	const title = linkKey === "title" ? null : getOptionalString(properties, "title");
+	const tags = linkKey === "tags" ? undefined : normalizeTags(properties["tags"])?.join(", ");
+	return {title: title ?? basename, tags};
+}
+
+function normalizeTags(value: unknown): string[] | undefined {
+	if (value === null) return [];
+	const list: unknown = typeof value === "string" ? value.split(",") : value;
+	if (!Array.isArray(list)) return undefined;
+	return list.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean);
+}
+
+export function buildHedgeDocDocument(
+	body: string,
+	metadata: ReturnType<typeof noteMetadata>,
+	remote: MarkdownParts,
+): string {
+	const properties = remote.frontmatterBlock === null ? {} : parseFrontmatter(remote.frontmatterBlock);
+	const tags = metadata.tags === "" ? undefined : metadata.tags ?? properties["tags"];
+	if (properties["title"] === metadata.title && properties["tags"] === tags) {
+		return mergeMarkdownContent(remote, body);
+	}
+	properties["title"] = metadata.title;
+	if (tags === undefined) delete properties["tags"];
+	else properties["tags"] = tags;
+	return writeFrontmatter(properties, body);
+}
+
+export function writeFrontmatter(properties: Record<string, unknown>, body: string): string {
+	return `---\n${stringifyYaml(properties).trimEnd()}\n---\n${body}`;
+}
+
+export function importedMetadata(parts: MarkdownParts): Record<string, unknown> {
+	if (parts.frontmatterBlock === null) return {};
+	try {
+		const properties = parseFrontmatter(parts.frontmatterBlock);
+		const title = getOptionalString(properties, "title");
+		const tags = normalizeTags(properties["tags"]);
+		return {
+			...(title === null ? {} : {title}),
+			...(tags?.length ? {tags} : {}),
+		};
+	} catch (error) {
+		if (!(error instanceof HedgeDocReferenceError)) throw error;
+		return {};
+	}
 }
 
 function parseFrontmatter(frontmatterBlock: string | null): Record<string, unknown> {

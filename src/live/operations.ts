@@ -1,9 +1,8 @@
 /**
  * Translation between editor changes and hedgesync text operations.
  *
- * The HedgeDoc document is the note body; the editor holds front matter plus
- * body. `offset` is the length of the front matter block, so body position p
- * is editor position offset + p. Kept free of Obsidian imports for testing.
+ * Both documents can have their own front matter before the shared body.
+ * Kept free of Obsidian imports for testing.
  */
 
 import {diffToOperation, TextOperation} from "hedgesync/obsidian";
@@ -58,8 +57,8 @@ function mergeAdjacent(changes: EditorChange[]): EditorChange[] {
  * `changes` are sorted, non-overlapping and relative to the old document, as
  * CodeMirror's ChangeSet.iterChanges reports them.
  */
-export function operationFromChanges(changes: EditorChange[], offset: number, bodyLength: number): TextOperation | null {
-	const operation = new TextOperation();
+export function operationFromChanges(changes: EditorChange[], offset: number, bodyLength: number, remoteOffset = 0): TextOperation | null {
+	const operation = new TextOperation().retain(remoteOffset);
 	let position = 0;
 	for (const change of changes) {
 		const from = change.from - offset;

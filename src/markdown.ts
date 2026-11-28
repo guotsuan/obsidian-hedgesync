@@ -1,7 +1,5 @@
 /**
- * Splitting a note into its front matter block and body. The body is what
- * gets synchronized; the front matter stays local. No Obsidian imports, so
- * it can be tested directly.
+ * Splitting a note into its front matter block and shared body.
  */
 
 import type {MarkdownParts} from "./types";
@@ -20,6 +18,12 @@ export function splitMarkdownContent(markdown: string): MarkdownParts {
 /** Length of the front matter block (0 without one): the editor offset of the body. */
 export function bodyOffset(markdown: string): number {
 	return splitMarkdownContent(markdown).frontmatterBlock?.length ?? 0;
+}
+
+/** Upstream 0.5.0 could leave a verbatim copy of the remote YAML in the body. */
+export function localBodyWithoutRemoteFrontmatter(body: string, remote: MarkdownParts): string {
+	const block = remote.frontmatterBlock;
+	return block !== null && body.startsWith(block) ? body.slice(block.length) : body;
 }
 
 export function mergeMarkdownContent(parts: MarkdownParts, body: string): string {
