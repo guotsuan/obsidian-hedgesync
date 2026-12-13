@@ -2,6 +2,7 @@ import {Notice, Plugin, type TFile} from "obsidian";
 import {registerBrowseCommand} from "./browse/browse-command";
 import {HedgeDocService} from "./hedgedoc-service";
 import {LiveSyncManager} from "./live/manager";
+import {LinkSupport} from "./links/support";
 import {AccountManager} from "./accounts";
 import {CookieStore} from "./cookie-store";
 import {
@@ -19,6 +20,7 @@ export default class ObsidianHedgeSyncPlugin extends Plugin implements SettingsH
 	accounts!: AccountManager;
 	private live: LiveSyncManager | null = null;
 	private sync: SyncManager | null = null;
+	private links: LinkSupport | null = null;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -28,8 +30,10 @@ export default class ObsidianHedgeSyncPlugin extends Plugin implements SettingsH
 		this.accounts.useService(this.service);
 		await this.accounts.migrateCookies();
 		this.accounts.startBackgroundChecks(this);
-		const live = new LiveSyncManager(this, this.service);
-		const sync = new SyncManager(this, this.service, live);
+		const links = new LinkSupport(this, this.service);
+		this.links = links;
+		const live = new LiveSyncManager(this, this.service, links);
+		const sync = new SyncManager(this, this.service, live, links);
 		this.live = live;
 		this.sync = sync;
 		live.register();
@@ -63,6 +67,8 @@ export default class ObsidianHedgeSyncPlugin extends Plugin implements SettingsH
 		this.sync?.dispose();
 		this.live = null;
 		this.sync = null;
+		void this.links?.flush();
+		this.links = null;
 	}
 
 	async loadSettings(): Promise<void> {

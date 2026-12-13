@@ -5,7 +5,7 @@
  */
 
 import {App, Notice, type Plugin} from "obsidian";
-import {normalizeCookie} from "hedgesync/obsidian";
+import {normalizeCookie} from "./hedgedoc/cookie";
 import type {CookieStore} from "./cookie-store";
 import {isAccessError} from "./errors";
 import type {HedgeDocService} from "./hedgedoc-service";

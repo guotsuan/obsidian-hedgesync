@@ -7,8 +7,9 @@ import {Annotation, Transaction} from "@codemirror/state";
 import {EditorView, type ViewUpdate} from "@codemirror/view";
 import {editorInfoField, MarkdownView, type TAbstractFile, TFile, type WorkspaceLeaf} from "obsidian";
 import type {HedgeDocService} from "../hedgedoc-service";
+import type {LinkSupport} from "../links/support";
 import type {HedgeDocReference} from "../types";
-import {indexFromCursor} from "hedgesync/obsidian";
+import {indexFromCursor} from "../hedgedoc/cursor";
 import {splitMarkdownContent} from "../markdown";
 import {type CursorMark, remoteCursorExtension, setRemoteCursors} from "./cursors";
 import type {EditorChange} from "./operations";
@@ -46,6 +47,7 @@ export class LiveSyncManager {
 	constructor(
 		private readonly plugin: ObsidianHedgeSyncPlugin,
 		private readonly service: HedgeDocService,
+		private readonly links: LinkSupport,
 	) {
 		const app = plugin.app;
 		this.host = {
@@ -93,7 +95,7 @@ export class LiveSyncManager {
 	async pushMetadata(path: string, reference: HedgeDocReference, prepare: (local: string, remote: string) => string): Promise<boolean> {
 		const session = this.sessions.get(path);
 		if (session?.reference.url !== reference.url) throw new Error("The live connection does not match this note's HedgeDoc link.");
-		return session.pushMetadata(prepare);
+		return session.pushMetadata(prepare, this.plugin.settings.requestTimeoutMs);
 	}
 
 	status(path: string): LiveStatus | null {
@@ -113,7 +115,9 @@ export class LiveSyncManager {
 	async start(file: TFile, reference: HedgeDocReference, chooseBaseline: BaselineChoice): Promise<void> {
 		this.stop(file.path, null);
 		const client = this.service.createClient(reference, true);
-		const session = new LiveSession(file.path, reference, client, this.host);
+		let session!: LiveSession;
+		const translation = await this.links.noteTranslation(() => session?.path ?? file.path, reference);
+		session = new LiveSession(file.path, reference, client, this.host, translation);
 		this.sessions.set(file.path, session);
 		session.onStatus(() => this.emitStatus());
 		session.onCursors(() => this.showCursors(session));

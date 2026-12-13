@@ -17,61 +17,19 @@ const externalBuiltins = [
 	...builtinModules.map((moduleName) => `node:${moduleName}`),
 ];
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
-const engineIoClientEsmDir = path.join(projectRoot, "node_modules/engine.io-client/build/esm");
-// The plugin only uses WebSocket live sync. Excluding Engine.IO polling keeps
-// browser-incompatible filesystem and shell shims out of the release bundle.
-const websocketOnlyEngineIoClientPlugin = {
-	name: "websocket-only-engine-io-client",
+// A plugin ships as one main.js: embed hedgesync's WASM core instead of
+// reading it from vendor/ next to the sources (src/hedgedoc/wasm-bytes.ts).
+const embedWasmPlugin = {
+	name: "embed-hedgesync-wasm",
 	setup(build) {
-		build.onResolve({filter: /^engine\.io-client$/}, () => ({
-			path: "engine.io-client-websocket-only",
-			namespace: "websocket-only-engine-io-client",
-		}));
-
-		build.onLoad(
-			{filter: /^engine\.io-client-websocket-only$/, namespace: "websocket-only-engine-io-client"},
-			() => ({
-				resolveDir: engineIoClientEsmDir,
-				loader: "js",
-				contents: `
-					import { Socket } from "./socket.js";
-					import { WS as NodeWebSocket } from "./transports/websocket.node.js";
-
-					// engine.io-client 6.6.7 dropped SocketWithoutUpgrade/SocketWithUpgrade;
-					// re-export whatever socket.js provides so the shim tracks upstream.
-					export * from "./socket.js";
-					export const protocol = Socket.protocol;
-					export { Transport, TransportError } from "./transport.js";
-					export { installTimerFunctions } from "./util.js";
-					export { parse } from "./contrib/parseuri.js";
-					export { nextTick } from "./globals.node.js";
-					export { NodeWebSocket };
-					export { WS as WebSocket } from "./transports/websocket.js";
-					class UnsupportedTransport {
-						constructor() {
-							throw new Error("This Obsidian build only includes the Engine.IO websocket transport.");
-						}
-					}
-					export const Fetch = UnsupportedTransport;
-					export const NodeXHR = UnsupportedTransport;
-					export const XHR = UnsupportedTransport;
-					export const WebTransport = UnsupportedTransport;
-					export const transports = {
-						websocket: NodeWebSocket,
-					};
-				`,
-			}),
-		);
-
-		build.onLoad({filter: /node_modules\/engine\.io-client\/build\/esm\/transports\/index\.js$/}, () => ({
-			resolveDir: path.join(engineIoClientEsmDir, "transports"),
-			loader: "js",
+		build.onLoad({filter: /[\\/]src[\\/]hedgedoc[\\/]wasm-bytes\.ts$/}, () => ({
+			resolveDir: path.join(projectRoot, "src/hedgedoc"),
+			loader: "ts",
 			contents: `
-				import { WS } from "./websocket.node.js";
-
-				export const transports = {
-					websocket: WS,
-				};
+				import bytes from "../../vendor/hedgesync-wasm/hedgesync_wasm_bg.wasm";
+				export function loadWasmBytes(): Uint8Array {
+					return bytes;
+				}
 			`,
 		}));
 	},
@@ -102,7 +60,8 @@ const context = await esbuild.context({
 	platform: "node",
 	target: "es2018",
 	logLevel: "info",
-	plugins: [websocketOnlyEngineIoClientPlugin],
+	plugins: [embedWasmPlugin],
+	loader: {".wasm": "binary"},
 	sourcemap: prod ? false : "inline",
 	treeShaking: true,
 	outfile: "main.js",

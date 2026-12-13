@@ -1,9 +1,11 @@
 import {strict as assert} from "node:assert";
 import {test} from "node:test";
-import {diffToOperation, type HedgeDocClient, TextOperation} from "hedgesync/obsidian";
+import type {HedgeDocClient} from "../src/hedgedoc/client";
+import {diffToOperation, TextOperation} from "../src/hedgedoc/operation";
 import type {EditorChange} from "../src/live/operations";
 import {type EditorPort, type LiveHost, LiveSession} from "../src/live/session";
 import {applyChanges} from "./operations.test";
+import {LinkTranslator, NoteTranslation} from "../src/links/translator";
 
 (globalThis as {window?: unknown}).window ??= globalThis;
 
@@ -15,7 +17,6 @@ class FakeClient {
 	document = "";
 	ready = false;
 	editable = true;
-	socket = {id: "me"};
 	users: Array<{id: string; name: string; color?: string; cursor?: {line: number; ch: number} | null}> = [{id: "me", name: "Me"}, {id: "other", name: "Ada"}];
 	sent: string[] = [];
 	private handlers = new Map<string, Set<(...args: unknown[]) => void>>();
@@ -49,7 +50,7 @@ class FakeClient {
 		return this.editable;
 	}
 	getOnlineUsers() {
-		return this.users;
+		return this.users.map((user) => ({cursor: null, ...user, self: user.id === "me"}));
 	}
 	applyOperation(operation: TextOperation) {
 		if (!this.ready) throw new Error("not ready");
@@ -118,7 +119,7 @@ class FakeEditor implements EditorPort {
 	}
 }
 
-function setup(options: {local: string; remote: string; editor?: boolean}) {
+function setup(options: {local: string; remote: string; editor?: boolean; translation?: NoteTranslation}) {
 	const client = new FakeClient(options.remote);
 	let file = FM + options.local;
 	const notices: string[] = [];
@@ -133,7 +134,7 @@ function setup(options: {local: string; remote: string; editor?: boolean}) {
 		},
 		notify: (message) => notices.push(message),
 	};
-	session = new LiveSession("note.md", reference, client as unknown as HedgeDocClient, host);
+	session = new LiveSession("note.md", reference, client as unknown as HedgeDocClient, host, options.translation ?? null);
 	return {client, editor, session, notices, file: () => file, setFile: (text: string) => (file = text)};
 }
 
@@ -341,5 +342,34 @@ test("remote cursors exclude this connection and blurred users, and vanish offli
 	client.remoteCursor("other", null);
 	assert.deepEqual(session.remoteCursors(), []);
 	assert.ok(changes >= 4);
+	session.stop();
+});
+
+test("link translation coexists with remote metadata and math formatting", async () => {
+	const vault = {
+		resolve: (_source: string, target: string) => (target === "Notes" ? "Notes.md" : null),
+		noteUrl: (path: string) => (path === "Notes.md" ? "https://md.example.com/notes" : null),
+		noteFor: (id: string) => (id === "notes" ? "Notes.md" : null),
+		headingTexts: () => "[]",
+		linkTarget: (_source: string, path: string) => path.replace(/\.md$/, ""),
+		style: () => "wikilink" as const,
+		uploadUrl: () => null,
+		uploadFile: () => null,
+	};
+	const translation = new NoteTranslation(new LinkTranslator(vault, "https://md.example.com", "keep-case"), () => "note.md", undefined);
+	const yaml = "---\ntitle: Remote\ntype: slide\n---\n";
+	const math = "\n$$\nx\n+ y\n$$\n";
+	const remoteMath = math.replace("+ ", "+\u00a0");
+	const link = "[Notes](https://md.example.com/notes)";
+	const {client, editor, session} = setup({local: "a [[Notes]]\n" + math, remote: yaml, translation});
+	await session.start(() => Promise.resolve("local"));
+	assert.equal(client.document, yaml + "a " + link + "\n" + remoteMath);
+	assert.equal(editor!.text, FM + "a [[Notes]]\n" + math);
+
+	editor!.type(FM.length + 1, FM.length + 1, "!");
+	assert.equal(client.document, yaml + "a! " + link + "\n" + remoteMath);
+
+	client.remote(client.document + "\nsee [it](https://md.example.com/notes)\n");
+	assert.equal(editor!.text, FM + "a! [[Notes]]\n" + math + "\nsee [[Notes|it]]\n");
 	session.stop();
 });

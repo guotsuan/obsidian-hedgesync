@@ -3,16 +3,11 @@
  * to which server, how to connect, and how to push, pull and create notes.
  */
 
-import {
-	buildNoteUrl,
-	normalizeCookie,
-	HedgeDocAPI,
-	HedgeDocClient,
-	type HistoryEntry,
-	type NoteLinks,
-	type HedgeSyncRequestFn,
-} from "hedgesync/obsidian";
-import {createNodeRequest, trustedCertificates} from "./net/http";
+import {HedgeDocApi, type HistoryEntry, type NoteLinks} from "./hedgedoc/api";
+import {HedgeDocClient} from "./hedgedoc/client";
+import {buildNoteUrl, normalizeCookie} from "./hedgedoc/cookie";
+import {HedgeDocError} from "./hedgedoc/core";
+import {createNodeRequest, type NodeRequestFn, trustedCertificates} from "./net/http";
 import type {HedgeSyncPluginSettings} from "./settings";
 import type {HedgeDocReference} from "./types";
 
@@ -22,7 +17,7 @@ export type PushOutcome = "changed" | "unchanged" | "cancelled";
 export type OverwriteCheck = (remote: string) => boolean | Promise<boolean>;
 
 export class HedgeDocService {
-	private readonly request: HedgeSyncRequestFn;
+	private readonly request: NodeRequestFn;
 
 	constructor(
 		private readonly getSettings: () => HedgeSyncPluginSettings,
@@ -32,26 +27,21 @@ export class HedgeDocService {
 		this.request = createNodeRequest(() => this.getSettings().requestTimeoutMs);
 	}
 
-	api(serverUrl: string, cookie = this.cookieFor(serverUrl)): HedgeDocAPI {
-		return new HedgeDocAPI({serverUrl, cookie, request: this.request});
+	api(serverUrl: string, cookie = this.cookieFor(serverUrl)): HedgeDocApi {
+		return new HedgeDocApi(serverUrl, cookie, this.request);
 	}
 
 	createClient(reference: HedgeDocReference, live: boolean): HedgeDocClient {
 		const settings = this.getSettings();
-		const ca = trustedCertificates();
 		return new HedgeDocClient({
 			serverUrl: reference.serverUrl,
 			noteId: reference.noteId,
 			cookie: this.cookieFor(reference.serverUrl),
-			runtime: "node",
-			request: this.request,
-			socketTransports: ["websocket"],
-			socketOptions: ca !== undefined ? {ca} : undefined,
-			connectTimeout: settings.requestTimeoutMs,
-			operationTimeout: settings.requestTimeoutMs,
-			reconnect: {enabled: live},
-			// Undo belongs to the editor, not to the sync client.
-			trackUndo: false,
+			api: this.api(reference.serverUrl, undefined),
+			ca: trustedCertificates(),
+			connectTimeoutMs: settings.requestTimeoutMs,
+			ackTimeoutMs: settings.requestTimeoutMs,
+			reconnect: live,
 		});
 	}
 
@@ -73,7 +63,7 @@ export class HedgeDocService {
 
 	/** The note as last saved by the server, over plain HTTP. */
 	download(reference: HedgeDocReference): Promise<string> {
-		return this.api(reference.serverUrl).downloadNote(reference.noteId);
+		return this.api(reference.serverUrl).download(reference.noteId);
 	}
 
 	/** Prepare and write the document over the same connection. */
@@ -92,19 +82,19 @@ export class HedgeDocService {
 					throw new Error(`You cannot edit this note (permission: ${client.noteInfo.permission || "unknown"}). Log in, or ask the owner to change its permission.`);
 				}
 				client.updateContent(document);
-				await client.flush();
+				await client.flush(this.getSettings().requestTimeoutMs);
 				return "changed";
 			}
 		});
 	}
 
 	async createNote(serverUrl: string, body: string): Promise<HedgeDocReference> {
-		const created = await this.api(serverUrl).createNoteRef(body);
+		const created = await this.api(serverUrl).create(body);
 		return {serverUrl: created.serverUrl, noteId: created.noteId, url: buildNoteUrl(created.serverUrl, created.noteId)};
 	}
 
 	links(reference: HedgeDocReference): Promise<NoteLinks> {
-		return this.api(reference.serverUrl).getNoteLinks(reference.noteId);
+		return this.api(reference.serverUrl).links(reference.noteId);
 	}
 
 	setPermission(reference: HedgeDocReference, permission: string): Promise<void> {
@@ -119,8 +109,7 @@ export class HedgeDocService {
 	/** Notes the logged-in user has opened on a server (HedgeDoc's history). */
 	async history(serverUrl: string): Promise<HistoryEntry[]> {
 		if (this.cookieFor(serverUrl) === undefined) throw new Error("Log in to this server to see your notes on it.");
-		const result = await this.api(serverUrl).getHistory();
-		return Array.isArray(result?.history) ? result.history : [];
+		return this.api(serverUrl).history();
 	}
 
 	setPinned(serverUrl: string, noteId: string, pinned: boolean): Promise<void> {
@@ -136,15 +125,13 @@ export class HedgeDocService {
 	/** Who a cookie belongs to on a server; null for an anonymous or expired session. */
 	async whoAmI(serverUrl: string, cookie = this.cookieFor(serverUrl)): Promise<{id: string; name: string} | null> {
 		if (cookie === undefined) return null;
-		let profile;
 		try {
-			profile = await this.api(serverUrl, cookie).getProfile();
+			const profile = await this.api(serverUrl, cookie).profile();
+			return {id: profile.id, name: profile.name || profile.id};
 		} catch (error) {
-			if ((error as {statusCode?: number}).statusCode === 403) return null;
+			if (error instanceof HedgeDocError && error.kind === "unauthorized") return null;
 			throw error;
 		}
-		if (profile.status !== "ok" || profile.id === undefined) return null;
-		return {id: profile.id, name: profile.name ?? profile.id};
 	}
 
 	/** End a session on the server (HedgeDoc 1: GET /logout). */

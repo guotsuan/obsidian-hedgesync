@@ -1,6 +1,6 @@
 import {strict as assert} from "node:assert";
 import {test} from "node:test";
-import {diffToOperation, TextOperation} from "hedgesync/obsidian";
+import {diffToOperation, TextOperation} from "../src/hedgedoc/operation";
 import {changesFromOperation, type EditorChange, mergeDivergent, operationFromChanges} from "../src/live/operations";
 
 /** Apply changes given in pre-change coordinates, as CodeMirror does. */

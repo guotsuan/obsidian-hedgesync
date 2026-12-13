@@ -4,7 +4,7 @@ import obsidianmd from "eslint-plugin-obsidianmd";
 // The recommended config is what the community plugin scanner runs; it already
 // exempts tests and build scripts from the rules that only matter in Obsidian.
 export default defineConfig([
-	globalIgnores(["node_modules", "dist", "main.js", "esbuild.config.mjs", "version-bump.mjs", "scripts"]),
+	globalIgnores(["node_modules", "dist", "main.js", "esbuild.config.mjs", "version-bump.mjs", "scripts", "vendor"]),
 	...obsidianmd.configs.recommended,
 	{
 		languageOptions: {

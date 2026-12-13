@@ -1,4 +1,4 @@
-import {App, type ButtonComponent, Modal, moment, Notice, Setting, setIcon} from "obsidian";
+import {App, type ButtonComponent, Modal, Notice, Setting, setIcon} from "obsidian";
 import {buildCatalog, type CatalogEntry, filterCatalog, filterLinked, type LinkedNote, linkedNotInHistory, mergeLinked, type RemoteNote} from "../browse/catalog";
 import {displayServer} from "../server-key";
 import {renderUntracked} from "./browse-untracked";
@@ -183,7 +183,7 @@ export class BrowseModal extends Modal {
 			const pin = title.createSpan({cls: "hedgesync-browse-pin", attr: {"aria-label": "Pinned"}});
 			setIcon(pin, "pin");
 		}
-		const meta = [`opened ${moment(note.time).fromNow()}`, ...note.tags.map((tag) => `#${tag}`)];
+		const meta = [`opened ${timeAgo(note.time)}`, ...note.tags.map((tag) => `#${tag}`)];
 		info.createDiv({cls: "hedgesync-browse-meta", text: meta.join(" · ")});
 		info.createDiv({
 			cls: paths.length > 0 ? "hedgesync-browse-path" : "hedgesync-browse-path is-missing",
@@ -345,4 +345,19 @@ function errorText(error: unknown): string {
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+const TIME_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
+	["year", 365 * 24 * 3600], ["month", 30 * 24 * 3600], ["week", 7 * 24 * 3600],
+	["day", 24 * 3600], ["hour", 3600], ["minute", 60],
+];
+
+/** How long ago `time` (milliseconds) was, e.g. "3 days ago". */
+export function timeAgo(time: number, now = Date.now()): string {
+	const seconds = Math.round((time - now) / 1000);
+	const format = new Intl.RelativeTimeFormat(undefined, {numeric: "auto"});
+	for (const [unit, size] of TIME_UNITS) {
+		if (Math.abs(seconds) >= size) return format.format(Math.round(seconds / size), unit);
+	}
+	return format.format(0, "second");
 }

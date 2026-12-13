@@ -16,7 +16,7 @@ export interface SettingsHost extends Plugin {
 }
 
 /** Settings edited through a control; accounts have their own page. */
-type ControlKey = Exclude<keyof HedgeSyncPluginSettings, "sessions">;
+type ControlKey = Exclude<keyof HedgeSyncPluginSettings, "sessions" | "linkPairs">;
 
 const CONTROL_KEYS: readonly ControlKey[] = [
 	"defaultServerUrl",
@@ -26,6 +26,7 @@ const CONTROL_KEYS: readonly ControlKey[] = [
 	"requestTimeoutMs",
 	"warnBeforeOverwrite",
 	"liveSyncAutoStart",
+	"translateLinks",
 ];
 
 function isControlKey(key: string): key is ControlKey {
@@ -127,6 +128,17 @@ export class HedgeSyncSettingTab extends PluginSettingTab {
 						name: "Start automatically",
 						desc: "Start live sync when a linked note is opened, and stop it when the note's last tab closes.",
 						control: {type: "toggle", key: "liveSyncAutoStart"},
+					},
+				],
+			},
+			{
+				type: "group",
+				heading: "Links",
+				items: [
+					{
+						name: "Translate links",
+						desc: "Links to notes linked to the same server reach HedgeDoc as note URLs, heading links get HedgeDoc's anchors, other links show as their text, and links added in HedgeDoc come back as vault links. Uses the same rules as Vulcan's HedgeDoc routes.",
+						control: {type: "toggle", key: "translateLinks"},
 					},
 				],
 			},

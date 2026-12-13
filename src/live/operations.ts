@@ -5,7 +5,7 @@
  * Kept free of Obsidian imports for testing.
  */
 
-import {diffToOperation, TextOperation} from "hedgesync/obsidian";
+import {diffToOperation, TextOperation} from "../hedgedoc/operation";
 
 /** An editor change in the coordinates of the document before the change. */
 export interface EditorChange {

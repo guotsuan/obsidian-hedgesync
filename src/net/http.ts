@@ -12,7 +12,16 @@
 import * as http from "node:http";
 import * as https from "node:https";
 import * as tls from "node:tls";
-import type {HedgeSyncHttpRequest, HedgeSyncHttpResponse, HedgeSyncRequestFn} from "hedgesync/obsidian";
+import type {HttpRequest, HttpResponse} from "../hedgedoc/api";
+
+/** A request; redirects are followed only when asked. */
+export interface NodeHttpRequest extends Omit<HttpRequest, "method" | "headers"> {
+	method?: string;
+	headers?: Record<string, string>;
+	redirect?: "follow" | "manual";
+}
+
+export type NodeRequestFn = (request: NodeHttpRequest) => Promise<HttpResponse>;
 
 const MAX_REDIRECTS = 5;
 
@@ -41,7 +50,7 @@ export function trustedCertificates(): string[] | undefined {
 	return cachedCertificates ?? undefined;
 }
 
-export function createNodeRequest(getTimeoutMs: () => number): HedgeSyncRequestFn {
+export function createNodeRequest(getTimeoutMs: () => number): NodeRequestFn {
 	return async (request) => {
 		let url = new URL(request.url);
 		let method = request.method ?? "GET";
@@ -68,9 +77,9 @@ function send(
 	url: URL,
 	method: string,
 	headers: Record<string, string>,
-	body: HedgeSyncHttpRequest["body"],
+	body: NodeHttpRequest["body"],
 	timeoutMs: number,
-): Promise<HedgeSyncHttpResponse & {headers: Record<string, string>}> {
+): Promise<HttpResponse & {headers: Record<string, string>}> {
 	return new Promise((resolve, reject) => {
 		const payload = body === undefined ? undefined : Buffer.from(typeof body === "string" ? body : new Uint8Array(body));
 		const outgoing: Record<string, string> = {...headers};
@@ -94,12 +103,9 @@ function send(
 					if (value === undefined) continue;
 					responseHeaders[name] = Array.isArray(value) ? value.join(name === "set-cookie" ? "\n" : ", ") : value;
 				}
-				const text = () => data.toString("utf8");
 				resolve({
 					status: res.statusCode ?? 0,
 					headers: responseHeaders,
-					text: () => Promise.resolve(text()),
-					json: <T = unknown>() => Promise.resolve(JSON.parse(text()) as T),
 					arrayBuffer: () => Promise.resolve(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)),
 				});
 			});

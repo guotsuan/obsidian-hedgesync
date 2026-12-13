@@ -35,6 +35,10 @@ export interface HedgeSyncPluginSettings {
 	warnBeforeOverwrite: boolean;
 	/** Start live sync when a linked note is opened, stop when its last tab closes. */
 	liveSyncAutoStart: boolean;
+	/** Translate links between the vault and HedgeDoc (wikilinks to linked notes become note URLs). */
+	translateLinks: boolean;
+	/** Per note path: the pair of texts both sides last agreed on, from hedgesync's core. */
+	linkPairs: Record<string, string>;
 }
 
 export const DEFAULT_SETTINGS: HedgeSyncPluginSettings = {
@@ -46,6 +50,8 @@ export const DEFAULT_SETTINGS: HedgeSyncPluginSettings = {
 	requestTimeoutMs: 15000,
 	warnBeforeOverwrite: true,
 	liveSyncAutoStart: false,
+	translateLinks: false,
+	linkPairs: {},
 };
 
 /** Allowed ranges for the numeric settings, in milliseconds. */
@@ -88,6 +94,8 @@ export function normalizeSettings(raw: Partial<HedgeSyncPluginSettings> & Legacy
 		requestTimeoutMs: coerceNumber(raw.requestTimeoutMs, DEFAULT_SETTINGS.requestTimeoutMs, NUMBER_LIMITS.requestTimeoutMs),
 		warnBeforeOverwrite: raw.warnBeforeOverwrite ?? DEFAULT_SETTINGS.warnBeforeOverwrite,
 		liveSyncAutoStart: raw.liveSyncAutoStart ?? DEFAULT_SETTINGS.liveSyncAutoStart,
+		translateLinks: raw.translateLinks ?? DEFAULT_SETTINGS.translateLinks,
+		linkPairs: Object.fromEntries(Object.entries(raw.linkPairs ?? {}).filter(([, pair]) => typeof pair === "string")),
 	};
 }
 

@@ -32,9 +32,11 @@ class CaretWidget extends WidgetType {
 	}
 
 	toDOM(view: EditorView): HTMLElement {
-		// The editor's own document: popout windows have their own.
+		// The editor's own document: popout windows have their own. The caret is
+		// created there, then detached for CodeMirror to place.
 		const doc = view.dom.ownerDocument;
-		const caret = doc.createDocumentFragment().createSpan({cls: "hedgesync-cursor", attr: {"aria-hidden": "true"}});
+		const caret = view.dom.createSpan({cls: "hedgesync-cursor", attr: {"aria-hidden": "true"}});
+		caret.detach();
 		// Only real colors from the server; anything else keeps the accent color.
 		const color = this.mark.color;
 		if (color !== null && doc.defaultView?.CSS.supports("color", color) === true) {

@@ -1,7 +1,7 @@
 /** The "Browse hedgedoc notes" command: connects the browse modal to the vault and the server. */
 
 import {normalizePath, Notice, TFile, TFolder, type Plugin} from "obsidian";
-import {buildNoteUrl} from "hedgesync/obsidian";
+import {buildNoteUrl} from "../hedgedoc/cookie";
 import type {AccountManager} from "../accounts";
 import type {HedgeDocService} from "../hedgedoc-service";
 import type {SyncManager} from "../sync-manager";

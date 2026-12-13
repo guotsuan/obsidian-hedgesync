@@ -4,7 +4,8 @@
  */
 
 import {Menu, normalizePath, Notice, TAbstractFile, TFile} from "obsidian";
-import {buildNoteUrl, parseNoteUrl} from "hedgesync/obsidian";
+import {buildNoteUrl} from "./hedgedoc/cookie";
+import {parseReferenceUrl} from "./reference";
 import type {LinkedNote} from "./browse/catalog";
 import {formatHedgeDocMath, restoreHedgeDocMath} from "./hedgedoc-math";
 import {
@@ -13,6 +14,8 @@ import {
 } from "./frontmatter";
 import type {HedgeDocService} from "./hedgedoc-service";
 import type {LiveSyncManager} from "./live/manager";
+import type {LinkSupport} from "./links/support";
+import {pairTexts} from "./links/translator";
 import type ObsidianHedgeSyncPlugin from "./main";
 import {localBodyWithoutRemoteFrontmatter, mergeMarkdownContent, splitMarkdownContent} from "./markdown";
 import type {HedgeDocReference, MarkdownParts} from "./types";
@@ -41,6 +44,7 @@ export class SyncManager {
 		private readonly plugin: ObsidianHedgeSyncPlugin,
 		private readonly service: HedgeDocService,
 		private readonly live: LiveSyncManager,
+		private readonly links: LinkSupport,
 	) {}
 
 	register(): void {
@@ -51,7 +55,9 @@ export class SyncManager {
 			const body = this.lastSynced.get(oldPath);
 			this.lastSynced.delete(oldPath);
 			if (body !== undefined) this.lastSynced.set(file.path, body);
+			this.links.rename(oldPath, file.path);
 		}));
+		this.plugin.registerEvent(this.plugin.app.vault.on("delete", (file) => this.links.forget(file.path)));
 	}
 
 	dispose(): void {
@@ -175,10 +181,14 @@ export class SyncManager {
 			const metadata = noteMetadata(context.parts, file.basename, linkProperty);
 			const snapshot = this.snapshot(context.parts, context.reference, file.basename);
 			if (source === "auto" && this.lastSynced.get(file.path) === snapshot) return false;
+			const translator = await this.links.translator(context.reference);
+			const agreed = translator === null ? null : pairTexts(this.links.pair(file.path));
+			let pair: string | undefined;
+			let outgoingBody = "";
 			const confirm = source === "manual" && this.plugin.settings.warnBeforeOverwrite
 				? (markdown: string) => {
 					const remote = splitMarkdownContent(markdown);
-					return formatHedgeDocMath(remote.body) === formatHedgeDocMath(localBodyWithoutRemoteFrontmatter(body, remote))
+					return formatHedgeDocMath(remote.body) === outgoingBody
 						? true
 						: requestConfirmation(this.plugin.app, {
 							title: "Overwrite remote content?",
@@ -190,9 +200,17 @@ export class SyncManager {
 				: undefined;
 			const outcome = await this.service.push(context.reference, (document) => {
 				const remote = splitMarkdownContent(document);
-				return buildHedgeDocDocument(formatHedgeDocMath(localBodyWithoutRemoteFrontmatter(body, remote)), metadata, remote);
+				const local = localBodyWithoutRemoteFrontmatter(body, remote);
+				const translated = agreed?.local === local
+					? agreed.remote : translator?.render(file.path, local).remote ?? local;
+				outgoingBody = formatHedgeDocMath(translated);
+				pair = translator?.agree(file.path, local, restoreHedgeDocMath(outgoingBody));
+				return buildHedgeDocDocument(outgoingBody, metadata, remote);
 			}, confirm);
-			if (outcome !== "cancelled") this.lastSynced.set(file.path, snapshot);
+			if (outcome !== "cancelled") {
+				this.lastSynced.set(file.path, snapshot);
+				if (pair !== undefined) this.links.setPair(file.path, pair);
+			}
 			if (source === "manual") {
 				new Notice(outcome === "changed" ? `Pushed "${file.basename}" to hedgedoc.`
 					: outcome === "unchanged" ? `"${file.basename}" is already in sync with hedgedoc.`
@@ -219,9 +237,16 @@ export class SyncManager {
 				? await this.service.download(context.reference)
 				: await this.service.pull(context.reference));
 
-			const formattedRemote = formatHedgeDocMath(remote.body);
+			const remoteBody = restoreHedgeDocMath(remote.body);
+			const translator = await this.links.translator(context.reference);
+			const local = translator?.pull(file.path, this.links.pair(file.path), remoteBody) ?? remoteBody;
+			const agree = (body: string) => {
+				if (translator !== null) this.links.setPair(file.path, translator.agree(file.path, body, remoteBody));
+			};
+			const formattedRemote = formatHedgeDocMath(local);
 			if (formattedRemote === formatHedgeDocMath(context.parts.body)) {
 				this.lastSynced.set(file.path, this.snapshot(context.parts, context.reference, file.basename));
+				agree(context.parts.body);
 				if (source === "manual") new Notice(`"${file.basename}" is already up to date.`);
 				return "unchanged";
 			}
@@ -238,13 +263,15 @@ export class SyncManager {
 					return "cancelled";
 				}
 			}
+			let writtenBody = local;
 			await this.plugin.app.vault.process(file, (current) => {
 				const parts = splitMarkdownContent(current);
 				const sameBody = formatHedgeDocMath(parts.body) === formattedRemote;
-				const body = sameBody ? parts.body : restoreHedgeDocMath(remote.body);
-				this.lastSynced.set(file.path, this.snapshot({...parts, body}, context.reference, file.basename));
-				return sameBody ? current : mergeMarkdownContent(parts, body);
+				writtenBody = sameBody ? parts.body : local;
+				this.lastSynced.set(file.path, this.snapshot({...parts, body: writtenBody}, context.reference, file.basename));
+				return sameBody ? current : mergeMarkdownContent(parts, writtenBody);
 			});
+			agree(writtenBody);
 			if (source === "manual") new Notice(`Pulled "${file.basename}" from hedgedoc.`);
 			return "changed";
 		} catch (error) {
@@ -375,11 +402,15 @@ export class SyncManager {
 		try {
 			const parts = splitMarkdownContent(await this.plugin.app.vault.read(file));
 			const metadata = noteMetadata(parts, file.basename, this.plugin.settings.frontmatterLinkProperty);
-			const document = buildHedgeDocDocument(formatHedgeDocMath(parts.body), metadata, {frontmatterBlock: null, body: ""});
+			const translator = await this.links.translator({serverUrl, noteId: "", url: serverUrl});
+			const rendered = translator?.render(file.path, parts.body);
+			const remoteBody = formatHedgeDocMath(rendered?.remote ?? parts.body);
+			const document = buildHedgeDocDocument(remoteBody, metadata, {frontmatterBlock: null, body: ""});
 			const reference = await this.service.createNote(serverUrl, document);
 			await this.plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
 				frontmatter[this.plugin.settings.frontmatterLinkProperty] = reference.url;
 			});
+			if (translator !== null) this.links.setPair(file.path, translator.agree(file.path, parts.body, restoreHedgeDocMath(remoteBody)));
 			this.lastSynced.set(file.path, this.snapshot(parts, reference, file.basename));
 			new Notice(`Created and linked a hedgedoc document for "${file.basename}".`);
 		} catch (error) {
@@ -411,9 +442,13 @@ export class SyncManager {
 		const target = this.availablePath(path);
 		const key = this.plugin.settings.frontmatterLinkProperty;
 		const remote = splitMarkdownContent(document);
-		const markdown = writeFrontmatter({...importedMetadata(remote), [key]: reference.url}, restoreHedgeDocMath(remote.body));
+		const remoteBody = restoreHedgeDocMath(remote.body);
+		const translator = await this.links.translator(reference);
+		const local = translator?.pull(target, undefined, remoteBody) ?? remoteBody;
+		const markdown = writeFrontmatter({...importedMetadata(remote), [key]: reference.url}, local);
 		const file = await this.plugin.app.vault.create(target, markdown);
 		this.lastSynced.set(file.path, this.snapshot(splitMarkdownContent(markdown), reference, file.basename));
+		if (translator !== null) this.links.setPair(file.path, translator.agree(file.path, local, remoteBody));
 		return file;
 	}
 
@@ -438,8 +473,7 @@ export class SyncManager {
 		const trimmed = input.trim();
 		if (trimmed.length === 0) throw new Error("Enter a hedgedoc URL or note ID.");
 		if (/^https?:\/\//i.test(trimmed)) {
-			const parsed = parseNoteUrl(trimmed);
-			return {serverUrl: parsed.serverUrl, noteId: parsed.noteId, url: buildNoteUrl(parsed.serverUrl, parsed.noteId)};
+			return parseReferenceUrl(trimmed);
 		}
 		const serverUrl = this.plugin.settings.defaultServerUrl.replace(/\/+$/, "");
 		if (serverUrl.length === 0) throw new Error("Set a default hedgedoc server URL to import by note ID.");
